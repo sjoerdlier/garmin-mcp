@@ -14,7 +14,8 @@ COPY src/ ./src/
 RUN uv pip install .
 
 COPY deploy/fly/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 755 /usr/local/bin/entrypoint.sh
+# Strip CRLF in case the build context came from a Windows checkout.
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod 755 /usr/local/bin/entrypoint.sh
 
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
