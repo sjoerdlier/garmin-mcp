@@ -15,7 +15,8 @@ TOKEN = "s3cret-token"
 @pytest.fixture
 def http_env(monkeypatch):
     for name in ("GARMIN_MCP_HOST", "GARMIN_MCP_PORT", "GARMIN_MCP_HTTP_TOKEN",
-                 "GARMIN_MCP_STATELESS_HTTP", "GARMIN_ENABLED_TOOLS", "GARMIN_DISABLED_TOOLS"):
+                 "GARMIN_MCP_STATELESS_HTTP", "GARMIN_ENABLED_TOOLS", "GARMIN_DISABLED_TOOLS",
+                 "GARMIN_MCP_HTTP_PATH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
     return monkeypatch
@@ -151,3 +152,56 @@ def test_resolve_http_token_treats_blank_as_unset(monkeypatch):
     assert http_auth.resolve_http_token() is None
     monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", " abc ")
     assert http_auth.resolve_http_token() == "abc"
+
+
+def test_path_token_is_off_by_default(http_env):
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    app = _run_main_and_build(http_env, "streamable-http")
+
+    with TestClient(app) as client:
+        response = client.post(f"/{TOKEN}/mcp", json={})
+
+    assert response.status_code == 401
+
+
+def test_path_token_opens_mcp_when_enabled(http_env):
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    http_env.setenv("GARMIN_MCP_HTTP_PATH_TOKEN", "true")
+    app = _run_main_and_build(http_env, "streamable-http")
+
+    with TestClient(app) as client:
+        with_path_token = client.post(f"/{TOKEN}/mcp", json={})
+        wrong_path_token = client.post(f"/{TOKEN}x/mcp", json={})
+        bare = client.post("/mcp", json={})
+        header = client.post("/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}"})
+        token_only = client.post(f"/{TOKEN}", json={})
+
+    # Auth let it through; the handshake itself rejects the empty body.
+    assert with_path_token.status_code not in (401, 404)
+    assert wrong_path_token.status_code == 401
+    assert bare.status_code == 401
+    assert header.status_code != 401
+    assert token_only.status_code == 401
+
+
+def test_path_token_is_stripped_from_the_scope():
+    seen = {}
+
+    async def inner(scope, receive, send):
+        seen.update(path=scope["path"], raw_path=scope["raw_path"])
+
+    gate = http_auth.BearerTokenGate(inner, TOKEN, allow_path_token=True)
+    scope = {"type": "http", "path": f"/{TOKEN}/mcp", "raw_path": f"/{TOKEN}/mcp".encode(), "headers": []}
+
+    import asyncio
+    asyncio.run(gate(scope, None, None))
+
+    assert seen == {"path": "/mcp", "raw_path": b"/mcp"}
+    assert TOKEN not in scope["path"]
+
+
+@pytest.mark.parametrize("raw", ["maybe", "2"])
+def test_path_token_rejects_unknown_values(monkeypatch, raw):
+    monkeypatch.setenv("GARMIN_MCP_HTTP_PATH_TOKEN", raw)
+    with pytest.raises(ValueError):
+        http_auth.resolve_path_token_enabled()

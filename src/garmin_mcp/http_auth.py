@@ -27,6 +27,23 @@ def resolve_http_token() -> str | None:
     return token or None
 
 
+def resolve_path_token_enabled() -> bool:
+    """Read GARMIN_MCP_HTTP_PATH_TOKEN (default false).
+
+    When true, the token may also be sent as the first path segment
+    (``/<token>/mcp``) for clients that cannot set headers, such as
+    claude.ai custom connectors. Raises ValueError on unrecognized input.
+    """
+    raw = os.getenv("GARMIN_MCP_HTTP_PATH_TOKEN", "").strip().lower()
+    if raw in ("", "0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    raise ValueError(
+        f"Invalid GARMIN_MCP_HTTP_PATH_TOKEN {raw!r}; expected true or false"
+    )
+
+
 def is_loopback(host: str) -> bool:
     """True when the bind address only accepts connections from this machine."""
     host = host.strip().strip("[]").lower()
@@ -41,9 +58,25 @@ def is_loopback(host: str) -> bool:
 class BearerTokenGate:
     """ASGI wrapper that rejects HTTP requests without the shared bearer token."""
 
-    def __init__(self, app, token: str):
+    def __init__(self, app, token: str, allow_path_token: bool = False):
         self._app = app
         self._token = token.encode("utf-8")
+        self._allow_path_token = allow_path_token
+
+    def strip_path_token(self, scope) -> bool:
+        """Accept ``/<token>/rest``: rewrite the scope to ``/rest`` in place.
+
+        In place, so the server's access log records the stripped path and
+        never the token. Returns True when the path carried the token.
+        """
+        path = scope.get("path") or ""
+        segment, sep, rest = path.lstrip("/").partition("/")
+        if not sep or not hmac.compare_digest(segment.encode("utf-8"), self._token):
+            return False
+        new_path = "/" + rest
+        scope["path"] = new_path
+        scope["raw_path"] = new_path.encode("utf-8")
+        return True
 
     def authorized(self, scope) -> bool:
         for name, value in scope.get("headers") or ():
@@ -59,6 +92,7 @@ class BearerTokenGate:
         if (
             scope["type"] == "http"
             and scope.get("path") not in UNAUTHENTICATED_PATHS
+            and not (self._allow_path_token and self.strip_path_token(scope))
             and not self.authorized(scope)
         ):
             response = JSONResponse(
@@ -74,13 +108,13 @@ class BearerTokenGate:
         await self._app(scope, receive, send)
 
 
-def install_http_bearer_auth(fastmcp, token: str) -> None:
+def install_http_bearer_auth(fastmcp, token: str, allow_path_token: bool = False) -> None:
     """Make fastmcp's HTTP apps require the bearer token on every request."""
     for builder_name in ("streamable_http_app", "sse_app"):
         builder = getattr(fastmcp, builder_name)
 
         def build(*args, _builder=builder, **kwargs):
-            return BearerTokenGate(_builder(*args, **kwargs), token)
+            return BearerTokenGate(_builder(*args, **kwargs), token, allow_path_token)
 
         setattr(fastmcp, builder_name, build)
 

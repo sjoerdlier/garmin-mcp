@@ -13,6 +13,8 @@ primary_region = "ams"
   GARMIN_MCP_HOST = "0.0.0.0"
   GARMIN_MCP_PORT = "8000"
   GARMIN_MCP_STATELESS_HTTP = "true"
+  # claude.ai custom connectors cannot send headers: accept /<token>/mcp too.
+  GARMIN_MCP_HTTP_PATH_TOKEN = "true"
   GARMIN_TOOL_PROFILE = "workouts,training"
   GARMIN_TZ = "Europe/Amsterdam"
   GARMINTOKENS = "/data/garminconnect"

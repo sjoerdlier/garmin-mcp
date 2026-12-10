@@ -885,10 +885,12 @@ def main():
 
         http_token = http_auth.resolve_http_token()
         if http_token:
-            http_auth.install_http_bearer_auth(fastmcp, http_token)
+            allow_path_token = http_auth.resolve_path_token_enabled()
+            http_auth.install_http_bearer_auth(fastmcp, http_token, allow_path_token)
             print(
-                "HTTP requests must send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'; "
-                "/healthz and /readyz stay open.",
+                "HTTP requests must send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'"
+                + (" or use the /<GARMIN_MCP_HTTP_TOKEN>/mcp path" if allow_path_token else "")
+                + "; /healthz and /readyz stay open.",
                 file=sys.stderr,
             )
         elif not http_auth.is_loopback(http_host):
